@@ -217,7 +217,7 @@ NGINX_HTTPS_ENABLED=true
 docker compose --profile certbot up -d --no-deps --force-recreate nginx
 ```
 
-对外端口由 compose nginx 服务映射（`docker/docker-compose.yaml:747-749`）：
+对外端口由 compose nginx 服务映射（`docker/docker-compose.yaml:748-749`）：
 `${EXPOSE_NGINX_PORT:-80}:${NGINX_PORT:-80}` 与 `${EXPOSE_NGINX_SSL_PORT:-443}:${NGINX_SSL_PORT:-443}`。
 注意这是**两段变量**：容器内监听端口由 `NGINX_PORT`/`NGINX_SSL_PORT` 决定（compose `:742-743`，
 默认 80/443，也是 `default.conf.template:4` 的 `listen ${NGINX_PORT}` 用的那个），
