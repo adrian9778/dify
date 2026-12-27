@@ -64,7 +64,9 @@ docker compose ps --all
 
 ### 4.1 `docker/.env`（必需，仅「需人工配置」项）
 
-`docker/.env.example` 只放**必须人工填**的键（仓库约定：有默认值的键不进此文件，走 `envs/`）：
+`docker/.env` 是**部署时生成的文件**，仓库里只有 `docker/.env.example`——先
+`cp docker/.env.example docker/.env` 再填值；compose 读的是 `docker/.env`。
+`.env.example` 只放**必须人工填**的键（仓库约定：有默认值的键不进此文件，走 `envs/`）：
 
 | 键 | 说明 | 取值 |
 |----|------|------|
@@ -132,9 +134,125 @@ docker compose logs -f api
 
 上线前核对：`docker/README.md`「Review configuration after an upgrade」+「Configure HTTPS and telemetry」；生产务必按「security 模板」换内置凭证。
 
-## 六、验收（铁律 #6）
+## 六、HTTPS / certbot 落地
+
+> 全部步骤取自官方 `docker/certbot/README.md`；机制取自真实文件
+> `docker/certbot/docker-entrypoint.sh`、`docker/certbot/update-cert.template.txt`、
+> `docker/nginx/docker-entrypoint.sh`、`docker/nginx/https.conf.template`、
+> `docker/nginx/conf.d/default.conf.template`、`docker/docker-compose.yaml`
+> （certbot 服务 `:698-714`、nginx 服务 `:718-749`）。
+
+### 6.1 nginx 路由真源（改路由前先读它）
+
+`docker/nginx/conf.d/default.conf.template` 是所有反代路由的落点：
+
+| 前端路径 | upstream | 备注 |
+|----------|----------|------|
+| `/console/api` `/api` `/v1` `/openapi` `/files` `/mcp` `/.well-known/oauth-protected-resource` `/.well-known/oauth-authorization-server` `/triggers` `/callbacks/human-input/v2/im/` | `api:5001` | 主后端（`:8-89`；`/mcp` `:60`，两条 OAuth 发现 `:67/:73`，`/triggers` `:79`，IM 回调 `:85`） |
+| `/socket.io/` | `${NGINX_SOCKET_IO_UPSTREAM}` | 带 `Upgrade`/`Connection: upgrade`（WebSocket/协作，`:20-27`） |
+| `/e/` | `plugin_daemon:5002` | 插件钩子，带 `Dify-Hook-Url`（`:47-52`） |
+| `/` | `web:3000` | 前端 SSR（`:54-58`） |
+
+`resolver 127.0.0.11 valid=30s ipv6=off`（`:6`，compose 内置 DNS）。每个 location 先
+`set $api_upstream api:5001;` 再 `proxy_pass http://$api_upstream;`——**用变量而非字面量**，
+这是为了让 nginx 在运行时解析（配合上面的 `resolver`），改名/换 upstream 时要改的是那行 `set`。
+HTTPS 不是改这张表，而是给它注入 TLS 段（表尾两个占位符 `${ACME_CHALLENGE_LOCATION}` `:92`、
+`${HTTPS_CONFIG}` `:95`）。
+
+### 6.2 开关如何生效（`docker/nginx/docker-entrypoint.sh`）
+
+nginx 启动脚本共 42 行，渲染顺序（不是按变量名，是按脚本顺序）：
+
+1. `:5` 只有 `NGINX_HTTPS_ENABLED=true` 才进 HTTPS 分支；`:7-9` 先判
+   `CERTBOT_DOMAIN` 非空**且** `/etc/letsencrypt/live/<domain>/${NGINX_SSL_CERT_FILENAME}`、
+   `.../${NGINX_SSL_CERT_KEY_FILENAME}` 两个文件**都存在**，才用 certbot 路径（`:10-11`）；
+   否则退回 `/etc/ssl/${NGINX_SSL_CERT_FILENAME}`（`:13-14`，即 legacy 挂载 `docker/nginx/ssl`）。
+   ⇒ 证书没签发好就打开 HTTPS，**不会报错**，只是证书路径换成 `/etc/ssl/…`（多半不存在）。
+2. `:20` `HTTPS_CONFIG=$(envsubst < /etc/nginx/https.conf.template)` → `:23`
+   `envsubst '${HTTPS_CONFIG}' < default.conf.template > /etc/nginx/conf.d/default.conf`。
+3. `:27-32` `NGINX_ENABLE_CERTBOT_CHALLENGE=true` → `ACME_CHALLENGE_LOCATION='location /.well-known/acme-challenge/ { root /var/www/html; }'`，
+   否则赋**空串**（ACME 验证口就没了）。
+4. `:34` 把**当前所有环境变量名**拼成 `$A,$B,...` 交给 `envsubst`，再依次渲染
+   `nginx.conf.template`→`nginx.conf`（`:36`）、`proxy.conf.template`→`proxy.conf`（`:37`）、
+   `default.conf.template`→`default.conf`（`:39`）。⇒ 后一次渲染会覆盖第 2 步写的 `default.conf`，
+   `HTTPS_CONFIG` 已在 `:25` 导出所以仍被替换进去。
+5. `:42` `exec nginx -g 'daemon off;'`。
+
+⚠️ `nginx.conf.template:45` 是 `include /etc/nginx/conf.d/*.conf;`——
+**`/etc/nginx/conf.d/` 下任何 `.conf` 都会被加载**（生成的 `default.conf` 与你自己放的 `real-ip.conf` 都是）。
+
+### 6.3 签发证书（两阶段，官方口径）
+
+阶段 A —— 先只暴露 ACME 挑战、HTTP 签发：
+
+```bash
+cd docker
+# docker/.env 追加（占位符换成你的域名/邮箱）
+NGINX_SSL_CERT_FILENAME=fullchain.pem
+NGINX_SSL_CERT_KEY_FILENAME=privkey.pem
+NGINX_ENABLE_CERTBOT_CHALLENGE=true
+CERTBOT_DOMAIN=your.domain.com
+CERTBOT_EMAIL=admin@your.domain.com
+# 可选测试：CERTBOT_OPTIONS=--dry-run   # 改后必须重建 certbot 容器才生效
+
+docker compose --profile certbot up --force-recreate -d
+docker compose exec -it certbot /bin/sh /update-cert.sh
+```
+
+`/update-cert.sh` **不是仓库里的文件**，是容器启动时生成的：
+`docker/certbot/docker-entrypoint.sh:22-25` 用 `sed` 把挂载的 `/update-cert.template.txt`
+（挂载点 `docker/docker-compose.yaml:711`）里的 `${CERTBOT_EMAIL}` / `${CERTBOT_DOMAIN}` /
+`${CERTBOT_OPTIONS}` 替换成实际值后写出 `/update-cert.sh`，`:27 chmod +x`，`:30 exec "$@"`。
+⇒ 改了 `CERTBOT_*` 必须**重建 certbot 容器**才会重新生成脚本，只 `docker compose exec` 用的还是旧的。
+脚本内容取自 `docker/certbot/update-cert.template.txt`：已存在
+`/etc/letsencrypt/renewal/<domain>.conf` → 走 `certbot renew`；否则走
+`certbot certonly --webroot --webroot-path=/var/www/html`。证书落在宿主侧
+`docker/volumes/certbot/conf/live/<domain>/`（= 容器内 `/etc/letsencrypt/live/<domain>/`）。
+
+阶段 B —— 打开 HTTPS 并重建 nginx：
+
+```bash
+# docker/.env 再加
+NGINX_HTTPS_ENABLED=true
+docker compose --profile certbot up -d --no-deps --force-recreate nginx
+```
+
+对外端口由 compose nginx 服务映射（`docker/docker-compose.yaml:747-749`）：
+`${EXPOSE_NGINX_PORT:-80}:${NGINX_PORT:-80}` 与 `${EXPOSE_NGINX_SSL_PORT:-443}:${NGINX_SSL_PORT:-443}`。
+注意这是**两段变量**：容器内监听端口由 `NGINX_PORT`/`NGINX_SSL_PORT` 决定（compose `:742-743`，
+默认 80/443，也是 `default.conf.template:4` 的 `listen ${NGINX_PORT}` 用的那个），
+宿主暴露端口由 `EXPOSE_*` 决定。只改 `EXPOSE_*` 不改 `NGINX_PORT` → 容器仍听 80/443。
+
+### 6.4 续约与生效
+
+certbot 服务的 `command: ["tail", "-f", "/dev/null"]`（`docker/docker-compose.yaml:714`）——
+**它不会自动续约**（容器只是活着，没有任何定时器），靠手动触发：
+
+```bash
+docker compose exec -it certbot /bin/sh /update-cert.sh
+docker compose exec nginx nginx -s reload      # 新证书须 reload 才生效
+```
+
+### 6.5 上游还有 Cloudflare / LB 时
+
+用真实客户端 IP：`docker/README.md:492-498` → **新建** `docker/nginx/conf.d/real-ip.conf`。
+⚠️ **该文件仓库里不存在**（`docker/nginx/conf.d/` 只有 `default.conf.template`），
+README 原文称它是 *operator-managed*：「the existing mount and Nginx include load this file without
+changes to the entrypoint」——因为 compose 挂的是整个目录（`docker/docker-compose.yaml:729`
+`./nginx/conf.d:/etc/nginx/conf.d`），而 `nginx.conf.template:45` 是 `include /etc/nginx/conf.d/*.conf;`。
+⇒ 放进去即生效，无需改 compose 或 entrypoint；`conf.d/default.conf.template` 也在这个目录里，
+**别把自己的 .conf 起名 `default.conf`**（会被 entrypoint `:39` 生成的那份覆盖）。
+
+内容（`set_real_ip_from` 填上游网段、`real_ip_header X-Forwarded-For`、`real_ip_recursive on`；
+Cloudflare 直连用 `real_ip_header CF-Connecting-IP`）。改后只需 `nginx -s reload`。
+
+⚠️ **禁止** `set_real_ip_from 0.0.0.0/0`——那等于允许任何人伪造 `X-Forwarded-For`，
+把限流与审计的客户端身份完全交出去。只填你确实控制的 upstream 段。
+
+## 七、验收（铁律 #6）
 
 - 全 service `docker compose ps` 绿；`init_permissions` exit 0。
 - `http://localhost/install` 能进首装。
 - `api /health` 200；`worker` ping 通。
+- （启用 HTTPS 时）`https://<domain>/` 出前端、证书链有效；续约后已 `nginx -s reload`。
 - 动过 DB/凭证 → 铁律 #5 在 `docs/notes/` 落台账。
