@@ -4,7 +4,7 @@
 
 ## 快速摘要
 
-- `packages/` 当前实存 10 个包（`ls packages/` 实测）：`contracts` `dev-proxy` `dify-ui` `dify-ui-docs` `iconify-collections` `image-resources` `jotai-tanstack-form` `nuqs-jotai` `tooling` `tsconfig`，均由 `pnpm-workspace.yaml` `packages/*` 纳入 workspace。
+- `packages/` 当前实存 9 个包（`ls packages/` 实测）：`contracts` `dev-proxy` `dify-ui` `dify-ui-docs` `iconify-collections` `image-resources` `nuqs-jotai` `tooling` `tsconfig`，均由 `pnpm-workspace.yaml` `packages/*` 纳入 workspace。
 - 依赖方向是单向的：`web/` 是消费者，`packages/` 不反向依赖 `web/`；`dify-ui` 是纯原语包（boundary 由其 `AGENTS.md` 锁定）。
 - `packages/contracts` 把后端 OpenAPI 规格生成 oRPC 契约客户端；**只有 Console 契约按路由分目录**，Web/Service/OpenAPI 是扁平 4 文件——与旧稿 `{console,web}/<route>/orpc.gen.ts` 的写法不符（见「漂移」）。
 - `packages/dev-proxy` 是**独立 Hono CLI 代理**，不是 Vite 插件；`web` 通过 `dev:proxy` 脚本显式拉起。
@@ -12,7 +12,7 @@
 
 ## Packages 全景（结论在前）
 
-`packages/` 是 monorepo 里被 `web/`、`e2e/` 等应用层消费的共享前端包集合，按职责分四类：**UI 原语**（`dify-ui` + 文档站 `dify-ui-docs` + 图标 `iconify-collections`）、**契约客户端**（`contracts`）、**开发工具**（`dev-proxy`、`tooling`、`tsconfig`）、**应用私有依赖**（`jotai-tanstack-form`、`nuqs-jotai`、`image-resources`）。**工作区成员由 `pnpm-workspace.yaml` 声明**，包与包之间通过 workspace 协议（`workspace:*`）链接，避免各自 `npm i`。
+`packages/` 是 monorepo 里被 `web/`、`e2e/` 等应用层消费的共享前端包集合，按职责分三类：**UI 原语**（`dify-ui` + 文档站 `dify-ui-docs` + 图标 `iconify-collections`）、**契约客户端**（`contracts`）、**开发工具**（`dev-proxy`、`tooling`、`tsconfig`）、**应用私有依赖**（`nuqs-jotai`、`image-resources`）。**工作区成员由 `pnpm-workspace.yaml` 声明**，包与包之间通过 workspace 协议（`workspace:*`）链接，避免各自 `npm i`。
 
 ### 包清单与依赖方向（实测）
 
@@ -28,7 +28,7 @@
 | `@dify/tsconfig` | 构建期依赖（TS 配置） | devDependencies `:141` | 本包 |
 | `@langgenius/dev-proxy` | dev 脚本显式调用 | devDependencies `:145` | 本包 |
 
-`e2e/` 也直接依赖 `@dify/contracts`（`e2e/package.json:36`）；`cli/` 只依赖 `@dify/tsconfig`（`cli/package.json:51`）。**`image-resources` 与 `jotai-tanstack-form` 不被任何应用包依赖**（全仓 grep 只命中本包自身与锁文件），是工具自检/预留包——不写「消费方=web/」（旧稿错误，见漂移）。
+`e2e/` 也直接依赖 `@dify/contracts`（`e2e/package.json:36`）；`cli/` 只依赖 `@dify/tsconfig`（`cli/package.json:51`）。**`image-resources` 不被任何应用包依赖**（全仓 grep 只命中本包自身与锁文件），是工具自检/预留包——不写「消费方=web/」（旧稿错误，见漂移）。
 
 ```mermaid
 flowchart LR
@@ -144,7 +144,6 @@ flowchart LR
 |-----|----------|------|--------|
 | `iconify-collections` | `./custom-public`、`./custom-vender`（各含 index + icons/info/metadata/chars json） | 图标集合；`generate-collections.ts:230` `main`、`check-icon-dimensions.ts:52` `main` | `web`（`gen-icons` → `pnpm --filter @dify/iconify-collections generate`） |
 | `image-resources` | 无 exports | 图片校验/优化（`sharp`+`svgo`；`check-image-resources.ts:185` `main`） | 无应用包依赖（仅 `knip.config.ts` 登记） |
-| `jotai-tanstack-form` | `./src/index.ts`（`atomWithForm:139`、`createFormAtoms:145`） | Jotai + TanStack Form 绑定 | 无应用包依赖 |
 | `nuqs-jotai` | `./src/index.tsx`、`./testing` | URL search params ↔ Jotai 同步（`createQueryGroup:45`） | `web`（dependencies） |
 | `tooling` | 见步骤 5 | lint/格式/仓库任务 | 全 monorepo |
 | `tsconfig` | `base/react/node` | 共享 TS 配置 | 全 monorepo `extends` |
@@ -173,7 +172,7 @@ flowchart LR
 
 ### 无此分支的分支（按 §A 明写）
 
-- **发布流程**：`contracts`、`tooling`、`tsconfig`、`iconify-collections`、`image-resources`、`jotai-tanstack-form`、`nuqs-jotai`、`dify-ui-docs` 均为 `private: true`（`package.json` 实测），**无 npm 发布**；只有 `dify-ui`（v0.5.0，`publishConfig.access: public`）与 `dev-proxy`（v0.0.5，`prepublish = pnpm run build`）可发布。查证范围：各 `package.json` 的 `private` 字段 + `publishConfig`。
+- **发布流程**：`contracts`、`tooling`、`tsconfig`、`iconify-collections`、`image-resources`、`nuqs-jotai`、`dify-ui-docs` 均为 `private: true`（`package.json` 实测），**无 npm 发布**；只有 `dify-ui`（v0.5.0，`publishConfig.access: public`）与 `dev-proxy`（v0.0.5，`prepublish = pnpm run build`）可发布。查证范围：各 `package.json` 的 `private` 字段 + `publishConfig`。
 - **单测**：`dify-ui` 有 `unit` + `visual` 两个 Vitest 项目；`contracts` `test = vp test`；`dev-proxy` `test = vp test`。`tsconfig` **无 test 脚本**（纯 JSON 配置，无单测是合理的）；`iconify-collections`、`image-resources` 无 test 脚本（`image-resources` 用 `check:images` 自检代替）。
 
 ## 重实现检查清单

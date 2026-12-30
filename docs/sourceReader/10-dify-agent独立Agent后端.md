@@ -43,12 +43,12 @@ flowchart TD
 dify-agent/src/dify_agent/
   client/            ← Client 对外接口（93 调用者）
   server/            ← Agent HTTP/gRPC 服务入口
-  runtime/           ← 运行时核心（observability / layer config）
+  runtime/           ← 运行时核心（observability / layer config / call_delivery）
   runtime_backend/   ← 沙箱后端（local / e2b / enterprise / openshell）
   adapters/          ← Shell / Tool 适配器
   agent_stub/        ← 隧道服务器 + 桩（stub）
   protocol/          ← 数据协议定义
-  layers/            ← 能力层（工具、技能、知识库）
+  layers/            ← 能力层（工具、技能、知识库、**agent_call**：`layers/agent_call/` 委托目标代理 + `layers/agent_call_child.py` 子调用 `Capability.request_parent_input`，`input_gap_reason` ∈ parent_input_timeout/unavailable/unconfirmed）
 ```
 
 ## 核心符号表
@@ -56,7 +56,9 @@ dify-agent/src/dify_agent/
 | 符号 | 位置 | 说明 |
 |------|------|------|
 | `Client` | `dify-agent/src/dify_agent/client/_client.py:245` | API 客户端，公开 create_run、cancel_run、get_events 等方法 |
-| `AgentAppRuntimeRequestBuilder` | `api/core/app/apps/agent_app/runtime_request_builder.py:169` | 构建 Agent 运行请求的桥接类 |
+| `CallDeliveryChannel` | `dify-agent/src/dify_agent/runtime/call_delivery.py` | 子调用事件投递通道（事件 ACK/顺序；`CallDeliveryConflictError`、`ParentAlreadyClosedError`，#47716） |
+| `AgentCallClientError` | `dify-agent/src/dify_agent/layers/agent_call/client.py:25` | Agent Call 委托目标客户端错误 |
+| `AgentAppRuntimeRequestBuilder` | `api/core/app/apps/agent_app/runtime_request_builder.py:169` | 构建 Agent 运行请求的桥接类；`__call__` 接收 `call_launch`（Agent Call 委托网关，`AgentCallLaunchGateway.workflow(...)`，见 `api/adapters/agent_call_launch.py:191`）与 `app_task_id`（#47716 新增） |
 | `AgentAppRuntimeBuildContext` | `api/core/app/apps/agent_app/runtime_request_builder.py:91` | 冻结 dataclass 快照 |
 | `WorkflowAgentDifyToolsBuilder` | `api/core/workflow/nodes/agent_v2/dify_tools_builder.py:203` | Dify 工具→Agent 工具层 |
 | `ShellctlRuntimeLease` | `dify-agent/src/dify_agent/runtime_backend/shellctl.py:34` | shellctl 连接 + 布局 |
@@ -76,6 +78,7 @@ dify-agent/src/dify_agent/
 | 步骤 | 操作 | 输入 | 输出 | 代码锚点 |
 |------|------|------|------|----------|
 | 1 | 构建上下文 | agent_id + snapshot + conversation | `AgentAppRuntimeBuildContext` | `api/core/app/apps/agent_app/runtime_request_builder.py:91` |
+| 2 | 构建 Agent Call 委托 | workflow Agent 节点的 call 目标 + 调度限额 | `AgentCallLaunchGateway.workflow(...)` → delegation | `api/adapters/agent_call_launch.py:191`（`AgentAppRuntimeRequestBuilder` 经 `call_launch` 参数接收） |
 | 2 | 构建工具层 | Dify 工具目录 + 凭据 | `AgentRuntimeToolDefinition[]` | `api/core/workflow/nodes/agent_v2/dify_tools_builder.py:203` |
 | 3 | 创建 lease | entrypoint + token + layout | `ShellctlRuntimeLease` | `dify-agent/src/dify_agent/runtime_backend/shellctl.py:133` |
 | 4 | 建立隧道 | tunnel_dial_config | `AgentStubTunnelTarget` | `dify-agent/src/dify_agent/agent_stub/tunnel/server.py:483` |
@@ -93,6 +96,7 @@ dify-agent/src/dify_agent/
 | 快照生成失败 | `HomeSnapshotCreateError` | "home_snapshot_create_failed" | `dify-agent/src/dify_agent/runtime_backend/local.py:65` | 500 |
 | 沙箱文件网关读写 | `AgentSandboxFileGateway` | `AgentSandboxUnavailableError` | `api/services/agent/sandbox_file_gateway.py:93` | 503 |
 | Agent 请求超时 | `DifyAgentTimeoutError` | request timeout > 30s | `dify-agent/src/dify_agent/client/_client.py:338` | 408/504 |
+| pydantic-ai 模型错误分类（#47716） | `ModelAPIError` 子类按类型/status_code 分类 | `_agent_call_model_reason()` → `InvokeTimeoutError`/`QuotaExceededError`/`InvokeRateLimitError`/`InvokeAuthorizationError`/`AgentLLMModelNotFoundError`/`InvokeConnectionError`/`InvokeServerUnavailableError`/`AgentLLMQuotaExceededError` | `dify-agent/src/dify_agent/runtime/runner.py` `_agent_call_model_reason` | 依类映射 |
 
 ## 函数职责全解
 
@@ -184,7 +188,7 @@ dify-agent/src/dify_agent/
 | 部件 | 负责 |
 |------|------|
 | `Client` 公开方法 | `dify-agent/src/dify_agent/client/_client.py:245`，每个方法的签名/分支/异常 |
-| `AgentAppRuntimeRequestBuilder` | `api/core/app/apps/agent_app/runtime_request_builder.py:169`，`__call__` 流程 |
+| `AgentAppRuntimeRequestBuilder` | `api/core/app/apps/agent_app/runtime_request_builder.py:169`，`__call__` 流程（含 `call_launch`/`app_task_id` 参数，#47716） |
 | `ShellctlRuntimeLease` acquire/release | `dify-agent/src/dify_agent/runtime_backend/shellctl.py:34/51`，`create_shellctl_lease/create_owned_shellctl_lease` |
 | `LocalExecutionBindingBackend` acquire/release | `dify-agent/src/dify_agent/runtime_backend/local.py:125/133` |
 | `E2BExecutionBindingBackend` acquire/release | `dify-agent/src/dify_agent/runtime_backend/e2b.py:219/400`，`create_owned_shellctl_lease` |

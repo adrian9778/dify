@@ -82,6 +82,7 @@ flowchart TD
 
 - **openapi 开关关闭**：`/openapi/v1/*` 404；但 `mcp_shared_bp` 不受开关影响——MCP 签入端点始终挂载（设计例外，锚点 `api/extensions/ext_blueprints.py` · `init_app` `+0`）。
 - **RBAC 资源 API 嵌套路由**：`api/controllers/console/workspace/rbac/resources.py` · `register` `+0`（嵌套于 `_build_resource_access_apis` `+0`）动态生成 12 个 `Resource`，挂 URL 模板 `/workspaces/current/rbac/{segment}/<uuid>` 与 `/workspaces/current/rbac/workspace/{segment}`，覆盖 3 资源（APP/DATASET/AGENT）× 3 访问矩阵；全部带 `@console_account_admission()`，转调 `application_services().rbac.resources.catalog|matrix|whitelist`。这是 console 表面里唯一「路由本身动态生成」的子面。
+- **inner_api 面 Agent Call 运行路由（#47716 新增，挂 `/inner/api`）**：`api/controllers/inner_api/agent/` 为 dify-agent 后端（Agent v2）暴露的「内部代理面」，全部走 `inner_api_ns`——`AgentCallRuntimeApi`（`api/controllers/inner_api/agent/calls.py:121` `/agent-call/runtime`）、`NativeChildRuntimeApi`（`api/controllers/inner_api/agent/child_calls.py:79` `/agent-call/child-runtime`）、`AgentLLMInvokeApi`（`api/controllers/inner_api/agent/llm.py:39` `/agent/llm/invoke`）、`AgentToolInvokeApi`（`api/controllers/inner_api/agent/tools.py:42` `/agent/tools/invoke`）、`AgentKnowledgePrepareApi`/`AgentKnowledgeInvestigationApi`（`api/controllers/inner_api/agent/knowledge.py:28/71`）、`AgentFileUploadRequestApi`/`AgentFileDownloadRequestApi`（`api/controllers/inner_api/agent/files.py:88/134`）、`TemporarySkillDownloadApi`（`api/controllers/inner_api/agent/temporary_skills.py:52`）、`SandboxUsageEventsApi`/`SandboxUsageStateApi`（`api/controllers/inner_api/agent/runtime_usage.py:65/89`）、`AgentTraceBatchesApi`（`api/controllers/inner_api/agent/tracing.py:37`）。错误类集中在 `api/controllers/inner_api/agent/errors.py`（`InvalidAgentRequestError`、`AgentLLMModelNotFoundHttpError`、`AgentLLMQuotaExceededHttpError`、`AgentToolCredentialInvalidHttpError` 等 13 个 `BaseHTTPException` 子类）。
 - **许可证门控（license gating）**：`api/app_factory.py` 的 `_LicenseGatedSurface` 表（第 79–81 行）把 `/console/api/`、`/api/` 判为会话表面（缺许可证 → 会话侧 HTTPException）、`/v1` 判为 Bearer 表面（缺许可证 → 401 侧）。
 - **IM webhook 条件注册**：`im_provider_webhook_bp` 仅当配置启用时注册，前缀 `/callbacks/human-input/v2/im`。
 
@@ -127,6 +128,7 @@ flowchart TD
 - web 工作流运行：`application_services().app_generation.generate(streaming=True, InvokeFrom.WEB_APP)` → 异常翻译（`api/controllers/web/workflow.py` · `WorkflowRunApi` `+0` 内第 136–158 行）：`EndUserBusy`→409、`WebExecutionResourcesChanged`→409、4 类 `Provider*`→各自 4xx、兜底 `Exception`→500。
 - service_api 工作流运行：`api/controllers/service_api/app/workflow.py` · `WorkflowRunApi` `+0` 第 371 行 `application_services().app_generation.generate(...)`，`AppMode` 非 WORKFLOW 先抛 `NotWorkflowAppError`。
 - RBAC 资源：`application_services().rbac.resources.catalog|matrix|whitelist`（`api/controllers/console/workspace/rbac/resources.py` · `register` `+0`）。
+- console Agent Call 日志/文件/检查清单：`application_services().agent_calls.*`（`api/services/agent_calls/service.py`）——`AgentCallLogsApi` 族（`api/controllers/console/agent_call_logs.py:607` 起 5 条 `console_ns.route`，含 `/agent/<id>/logs/<conversation>/messages/<message>/agent-calls`、`/apps/<app>/workflow-runs/<run>/agent-call-statuses`、`/agent/<id>/logs/agent-calls/<source_call_id>`）、`AgentLogCallFileApi`/`WorkflowLogCallFileApi`/`WorkflowLastRunCallFileApi`/`NativeTargetCallFileApi`（`api/controllers/console/agent_call_files.py`）、`WorkflowCallAgentChecklistApi`（`api/controllers/console/agent/call_agent_checklist.py:31` `/apps/<app>/workflows/draft/call-agent-checklist`）、`AgentCallTargetListApi`/`AgentCallTargetReferencesApi`/`AgentCallTargetCardApi`（`api/controllers/console/agent/call_targets.py:141/157/172` `/agent/<id>/composer/call-agents*`）。
 
 ## 3. SSE 流式接口：两族
 
@@ -279,6 +281,7 @@ flowchart TD
 | 错误契约（`OpenApiErrorCode` + `ErrorBody`） | 105 枚举成员进 codegen；线上 `code` 保持开放字符串兼容旧客户端 |
 | 前端契约生成（`packages/contracts`） | Swagger → oRPC 契约；console 69 条目 / web 4 文件；手写 SSO/企业契约合并 |
 | 前端恢复链（`base.ts`） | 401 刷新重发 / 403 跳 SSO；webapp 清 passport 与 console 跳登录互不串用 |
+| inner_api 面 Agent Call 错误契约（`inner_api/agent/errors.py`） | 13 个 `BaseHTTPException` 子类：`InvalidAgentRequestError`、`AgentFileTenantNotFoundHttpError`、`AgentLLMModelNotFoundHttpError`、`AgentLLMQuotaExceededHttpError`、`AgentToolCredentialInvalidHttpError`、`AgentToolParametersInvalidHttpError` 等，供 dify-agent 后端错误 → HTTP 翻译 |
 
 ## 8. 本篇覆盖的完整性核销项
 

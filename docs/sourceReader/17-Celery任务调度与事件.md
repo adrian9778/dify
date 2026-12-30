@@ -33,7 +33,7 @@ flowchart TD
 
 ---
 
-## 1. 队列目录（实测 30 个字面量 + 常量）
+## 1. 队列目录（实测 24 个字面量 + 常量）
 
 代码里以 `queue="..."` 形式出现的队列名（`grep queue=` 去重，HEAD `8a79ba3d5c`）：
 
@@ -54,8 +54,11 @@ flowchart TD
 | `enterprise:member:sync:queue` / `enterprise:workspace:sync:queue` | 企业版成员/工作区同步 | `api/tasks/` |
 | `app_rbac` | App RBAC | `api/tasks/` |
 | `workflow_archive` | 工作流运行归档下载（`WORKFLOW_RUN_ARCHIVE_DOWNLOAD_QUEUE`） | `api/tasks/workflow_run_archive_download_tasks.py` |
+| `conversation` | **Agent Call 原生执行**（`native_agent_call_task`，`_QUEUE="conversation"`，#47716；`QueueEvent.AGENT_CALL="agent_call"` 已在 `api/core/app/entities/queue_entities.py:47` 定义但本任务复用既有 conversation 队列，不新增队列） | `api/tasks/native_agent_call_task.py` |
 
 > **生产条件 → 可观察结果**（实测）：worker 的 `DEFAULT_QUEUES` 由 `docker/` 的 compose 变量拼装（见 `docker/.env` 与 `docker/10-services` worker 命令）；`community` 版含 `workflow,workflow_storage,...`，`professional/team` 版追加 `workflow_professional,workflow_team,workflow_sandbox`。**拼错队列名 = 消息在 broker 堆积、worker 不消费、任务永远 PENDING**——这是排障第一查项。
+
+**Agent Call 原生执行任务（#47716 新增）**：`api/tasks/native_agent_call_task.py` 定义 3 个任务，全部走 `_QUEUE="conversation"`——`start_native_agent_call(call_id, execution_ref=None)`（`@shared_task(bind=True, acks_late=True, reject_on_worker_lost=True, autoretry_for=(Exception,), retry_backoff=True, max_retries=3)`，用持久化 dispatch claim 保证**只提交一次**，`NativeBindingPendingError` 时 `task.retry(args=(call_id, exc.execution_ref))` 保留已接受 run 不重提）、`observe_native_agent_call(call_id, cursor, stop_sent)`（`max_retries=4`，观测一页已知 run 后在检查间释放 worker）、`cleanup_retired_agent_call_files()`（回收 Call 进入终态后无人认领的子调用上传）。`start_native_agent_call` 由 `api/services/agent_calls/native_execution/` 的调度器入队；`external_agent_call_task.py:16` 的 `execute_external_agent_call` 也用 `queue="conversation"` 入队外部 Agent Call。
 
 ---
 
@@ -181,7 +184,7 @@ def document_indexing_task(dataset_id: str, document_ids: list):
 | 覆盖项 | 落点（本篇章节） |
 |---|---|
 | Celery 应用工厂与三种 worker 形态（普通 / 冷启动 spawn / 健康检查）、`imports` 与 `beat_schedule` 的动态装配 | §1、§4、§5 |
-| 队列目录与队列路由（30 个队列字面量 + `task_routes` 专用队列） | §1、§8 |
+| 队列目录与队列路由（24 个队列字面量 + `task_routes` 专用队列） | §1、§8 |
 | 租户隔离 Redis FIFO 队列（非 Celery 队列）与每租户限流 | §3 |
 | IM 收件箱任务的重试/退避/幂等/可见性契约 | §2、§8 |
 | 文档索引任务的事务边界（Phase 1 / Phase 2）与 legacy 路径告警 | §3、§8 |

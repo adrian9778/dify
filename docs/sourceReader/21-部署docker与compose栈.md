@@ -213,13 +213,13 @@ docker/
 
 | 服务 | 镜像 | 模式 | 关键环境 | 依赖 | 网络 |
 |------|------|------|----------|------|------|
-| `api` | `langgenius/dify-api:1.21.0` | core | `MODE=api` | `db_postgres` healthy, `redis` started, `agent_backend` started | `ssrf_proxy_network`, `default` |
+| `api` | `langgenius/dify-api:1.21.1` | core | `MODE=api` | `db_postgres` healthy, `redis` started, `agent_backend` started | `ssrf_proxy_network`, `default` |
 | `api_websocket` | 同 `api` | `collaboration` | `MODE=api` + gevent websocket worker | 同 `api` | 同 `api` |
 | `worker` | 同 `api` | core | `MODE=worker` | 同 `api` | 同 `api` |
 | `worker_external_agents` | 同 `api` | `external-agents` | `MODE=external_agent_worker`, prefork 4 | 同 `api` | 同 `api` |
 | `worker_knowledge_fs_upgrade` | 同 `api` | `knowledge-fs` | `CELERY_WORKER_QUEUES=knowledge_fs_upgrade` | 同 `api` | 同 `api` |
 | `worker_beat` | 同 `api` | core | `MODE=beat` | 同 `api` | 同 `api` |
-| `web` | `langgenius/dify-web:1.21.0` | core | `web.env` + `urls.env` | 无 | `default` |
+| `web` | `langgenius/dify-web:1.21.1` | core | `web.env` + `urls.env` | 无 | `default` |
 | `init_permissions` | `busybox` | once | 修权限 `1001:1001` | 无 | 无 |
 
 ### 步骤 4：中间件栈（`docker-compose.middleware.yaml`）
@@ -259,7 +259,7 @@ docker/
     └─────────────────────────────────────┘
 ```
 
-- `local_sandbox`（`langgenius/dify-agent-local-sandbox:1.21.0`）只连两个 internal 网络，**不**连 `default`。
+- `local_sandbox`（`langgenius/dify-agent-local-sandbox:1.21.1`）只连两个 internal 网络，**不**连 `default`。
 - 所有出站流量强制走 `agent_ssrf_proxy`（Squid，端口 3128），仅放行 `agent_backend` `/agent-stub/` 和 `api` `/files/*`。
 - `agent_backend` 双网卡：`default`（访问 API/Redis/Plugin）+ `agent_sandbox_network`（直连 shellctl 5004）。
 - 共享密钥：`DIFY_AGENT_LOCAL_SANDBOX_AUTH_TOKEN`（`openssl rand -hex 32` 生成），`api`/`agent_backend`/`local_sandbox` 三方一致。
