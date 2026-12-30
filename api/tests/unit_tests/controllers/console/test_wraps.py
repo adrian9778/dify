@@ -50,11 +50,12 @@ from controllers.console.wraps import (
     with_current_tenant_id,
     with_current_user,
     with_current_user_id,
+    workflow_point_and_talk_required,
 )
 from enums import CloudPlan, DeploymentEdition
 from libs.external_api import ExternalApi, register_external_error_handlers
 from libs.login import AccountWithTenant
-from machinery.context import RequestContext
+from machinery.context import AccountRequestContext, RequestContext
 from machinery.errors import ActiveWorkspaceRequiredError
 from models import Account, DifySetup, Tenant
 from models.account import AccountStatus, TenantAccountRole
@@ -230,6 +231,32 @@ class TestCurrentContextInjection:
         setup_required.assert_called_once()
         login_required.assert_called_once()
         account_initialization_required.assert_called_once()
+
+    @pytest.mark.parametrize(("otel_trace_id", "expected"), [("", None), ("local-trace", "local-trace")])
+    def test_personal_account_admission_ignores_external_trace_header(
+        self, otel_trace_id: str, expected: str | None
+    ) -> None:
+        account = make_account()
+        account.status = AccountStatus.ACTIVE
+        with (
+            patch("controllers.console.flask_admission.setup_required", side_effect=lambda view: view),
+            patch("controllers.console.flask_admission.login_required", side_effect=lambda view: view),
+            patch("controllers.console.flask_admission._refuse_unless_browser_session"),
+            patch(
+                "controllers.console.flask_admission.current_account_with_tenant_optional", return_value=(account, None)
+            ),
+            patch("controllers.console.flask_admission.get_trace_id", return_value=otel_trace_id),
+        ):
+
+            class Handler:
+                @flask_admission.console_personal_account_admission
+                def get(self, request_context: AccountRequestContext) -> AccountRequestContext:
+                    return request_context
+
+            with Flask(__name__).test_request_context(headers={"X-Trace-Id": "untrusted-audit-value"}):
+                context = Handler().get()
+                assert isinstance(context, AccountRequestContext)
+                assert context.trace_id == expected
 
     @pytest.mark.parametrize(
         ("status", "admitted"),
@@ -819,6 +846,32 @@ class TestEditionChecks:
 
         with app.test_request_context(), pytest.raises(HTTPException) as exc_info:
             evaluation_view()
+
+        assert exc_info.value.code == 404
+
+    def test_workflow_point_and_talk_required_allows_enabled_deployment(
+        self, config_overrides: Callable[..., None]
+    ) -> None:
+        @workflow_point_and_talk_required
+        def point_and_talk_view():
+            return "point_and_talk_success"
+
+        config_overrides(WORKFLOW_POINT_AND_TALK_ENABLED=True)
+
+        assert point_and_talk_view() == "point_and_talk_success"
+
+    def test_workflow_point_and_talk_required_rejects_disabled_deployment(
+        self, config_overrides: Callable[..., None]
+    ) -> None:
+        config_overrides(WORKFLOW_POINT_AND_TALK_ENABLED=False)
+        app = Flask(__name__)
+
+        @workflow_point_and_talk_required
+        def point_and_talk_view():
+            return "point_and_talk_success"
+
+        with app.test_request_context(), pytest.raises(HTTPException) as exc_info:
+            point_and_talk_view()
 
         assert exc_info.value.code == 404
 
